@@ -11,7 +11,7 @@ Segmentation is not part of the batch: every session must already have its cellp
 segmentation (cellpose cell, cellpose_resegment.py or make_matched_dataset.py).
 
 Run in the notebook's environment (ca2analysis):
-    python run_sessions_batch.py --dataset native|matched [--sessions name ...] [--pooled | --pooled-only]
+    python run_sessions_batch.py --dataset native|matched|core [--sessions name ...] [--pooled | --pooled-only]
 """
 import argparse
 import contextlib
@@ -49,7 +49,7 @@ def run_cells(cell_list, ns, log):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--dataset', choices=['native', 'matched'], required=True)
+    ap.add_argument('--dataset', choices=['native', 'matched', 'core'], required=True)
     ap.add_argument('--sessions', nargs='*', default=None, help='session folder names (default: all)')
     ap.add_argument('--pooled', action='store_true', help='also run the pooled cells afterwards')
     ap.add_argument('--pooled-only', action='store_true', help='only run the pooled cells')
