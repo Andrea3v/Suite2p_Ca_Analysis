@@ -1,6 +1,6 @@
 # fig_style.R -- the figure standard for the pooled panels. Sourced by every pooled R script
 # (Ca_peak_Analysis_FWHM_burst_Spks.R, Ca_peak_Analysis_FWHM_height.R,
-# Ca_peak_Analysis_Sync_Spks.R, Pooled_Analysis/Ca_peak_Analysis_Pooled.R). fig_style.py is
+# Ca_peak_Analysis_Sync_Spks.R, Ca_peak_Analysis_Pooled.R). fig_style.py is
 # its matplotlib twin for the notebook's pooled cells: keep the constants and the palette
 # of the two files identical, except the panel size (square here since 2026-12-17; the
 # notebook's panels stay 45 x 32 mm). The age-fit panels (FIG$fit_*, fig_age_fit) exist only here:

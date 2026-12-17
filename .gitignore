@@ -42,3 +42,7 @@ venv/
 
 # VS Code
 .vscode/
+
+# R session files
+.Rhistory
+Rplots.pdf
