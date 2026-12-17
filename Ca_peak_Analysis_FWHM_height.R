@@ -1,9 +1,11 @@
-## this is based on peaks detected on deltaFoverF (dFF, lowpass filtered) calcium traces -> report amplitude/prominence
-# FWHM is extracted from '[]_burst_events.csv' where the FWHM is calc on the burst peaks but reports the amplitude
-# from dFF, ignore FWHM reported here...
+## Amplitude (peak height and prominence, dF/F) of the Ca2+ events of the notebook's one dF/F event
+# detector (<session>_detected_peaks_calcium.csv: height and prominence >= EVENT_K = 4 noise SD, on the
+# low-pass dF/F, noise-matched: every cell brought to one common noise level before detection). The same events give the rate, FWHM and long-event share in
+# Ca_peak_Analysis_FWHM_burst_Spks.R (since 2026-12-17; before, amplitude and FWHM came from
+# different detectors).
 #
 # age is modelled as continuous (age_num) rather than binned into w14-15/w17-19 -- more
-# statistical power with only 5 source experiments, and avoids an arbitrary cutoff at the
+# statistical power with only 8 fetuses (14 sessions), and avoids an arbitrary cutoff at the
 # boundary. Fallback: Ca_peak_Analysis_FWHM_height_age_binned.R has the original binned-age version.
 
 library(readr)
@@ -62,10 +64,21 @@ collate_calcium_peaks <- function(path, pattern = "detected_peaks_calcium\\.csv$
 # Dataset -- same switch as DATASET in the notebook's first cell; results are written there too:
 #   "native"  = X:\Boaz_CA\Data_new2: the cellpose-segmented sessions, each at its own pixel size
 #   "matched" = X:\Boaz_CA\Data_matched: every session downsampled to one pixel size by
-#               make_matched_dataset.py, so ages are compared at the same resolution
-dataset  <- "native"
+#               make_matched_dataset.py (same ROIs as native), so ages are compared at the
+#               same resolution
+#   "core"    = X:\Boaz_CA\Data_matched_core: as "matched", with every trace from a fixed
+#               60 um2 core of its ROI (the same number of pixels per ROI in every session)
+dataset  <- "core"   # the dataset used from 2026-11-30 on
 data_dir <- c(native  = r"(X:\Boaz_CA\Data_new2)",
-              matched = r"(X:\Boaz_CA\Data_matched)")[[dataset]]
+              matched = r"(X:\Boaz_CA\Data_matched)",
+              core    = r"(X:\Boaz_CA\Data_matched_core)")[[dataset]]
+# Fetus of a session = week + recording date. Each week is a different fetus, whose apex and
+# base were imaged as two sessions (w18.0_apex_mid_may16_2026 + w18.0_base_may16_2026):
+# 14 sessions from 8 fetuses. Used as a random effect, so age (between fetuses) rests on 8
+# independent units and apex vs base is compared within each fetus.
+fetus_of <- function(session, age_num) {
+  paste0("w", age_num, "_", stringr::str_extract(tolower(session), "[a-z]+[0-9]+_[0-9]{4}$"))
+}
 df <- collate_calcium_peaks(data_dir)
 
 df <- df |>
@@ -101,28 +114,9 @@ df_cell_means <- df_long |>
   group_by(source, Cell, metric) |>
   summarise(value = mean(value, na.rm = TRUE), .groups = "drop")
 
-# remove outlies for better visualization 
-
-# --- outlier helper (Tukey 1.5x IQR) ---
-filter_iqr <- function(x, k = 1.5) {
-  q   <- quantile(x, c(0.25, 0.75), na.rm = TRUE)
-  iqr <- diff(q)
-  x >= q[1] - k * iqr & x <= q[2] + k * iqr
-}
-
-# Clean raw peaks, per metric
-df_long_clean <- df_long |>
-  group_by(metric) |>
-  filter(filter_iqr(value)) |>
-  ungroup()
-
-# How many got dropped?
-df_long |>
-  count(metric, name = "before") |>
-  left_join(count(df_long_clean, metric, name = "after"), by = "metric") |>
-  mutate(removed = before - after,
-         pct_removed = round(100 * removed / before, 1)) |>
-  print()
+# Every peak is kept: no outlier filter (a Tukey 1.5x IQR filter on the pooled peaks used
+# to be applied here; dropped 2026-11-30, no fixed cut-offs).
+df_long_clean <- df_long |> filter(is.finite(value))
 
 # set metrics labels for plot
 metric_labels <- c(
@@ -137,14 +131,16 @@ df_cell_means_clean <- df_long_clean |>
   summarise(value = median(value, na.rm = TRUE), .groups = "drop")
 
 # ── Statistics ─────────────────────────────────────────────────────────────
-# Design: location (apex/base, within-source) x age_num (continuous), n = 5
-# source experiments.
-#   - age_num is FIXED per source (one subject = one age) -> between-source predictor
-#   - location varies WITHIN a source (1-2 locations/source) -> within-source factor
-#   - cells per source range ~10 to 50+, so naive per-cell tests over-weight
-#     high-cell-count sources. Random intercept for `source` fixes this: each
-#     experiment contributes ~one effective unit regardless of its cell count.
-# Model selection per metric: start from value_bn ~ age_num*location + (1|source)
+# Design: location (apex/base) x age_num (continuous); 14 sessions (`source`) from 8
+# fetuses (fetus_of(): each fetus = one week, imaged at apex and base).
+#   - age_num is FIXED per fetus -> between-fetus predictor
+#   - location varies WITHIN a fetus (apex and base sessions) -> within-fetus factor
+#   - the replicates are the sessions (2026-12-17): every cell is transformed (value_bn), each
+#     session's mean of its cells is one data point, and the model is value_bn ~ ... +
+#     (1 | fetus) on these 14 points. Per-cell models with (1 | fetus/source) estimated the
+#     fetus and session variance as 0 for most metrics, and then tested the age effect as if
+#     the cells were independent (Satterthwaite df ~770).
+# Model selection per metric: start from value_bn ~ age_num*location + (1|fetus)
 # (Satterthwaite F-tests via lmerTest). Drop the interaction if ns, then drop
 # age_num's main effect if that's ns too -- age only stays in the final model
 # where it earns its place, instead of being forced in as a binary group.
@@ -160,6 +156,7 @@ loc_pal <- c("apex" = "#B03903", "base" = "#0D57A1")  # apex orange / base blue,
 
 lme_models <- list()  # stashed here per metric, used for residual diagnostics below
 bn_models  <- list()  # bestNormalize objects per metric, for back-transform / reporting
+age_fit    <- list()  # model behind the age p + back-transform, per metric (age-fit panels)
 
 sig_stars <- function(p) {
   dplyr::case_when(
@@ -174,6 +171,7 @@ run_lme_stats <- function(data) {
 
   purrr::map_dfr(levels(data$metric), function(m) {
     d <- dplyr::filter(data, metric == m)
+    d$fetus <- fetus_of(d$source, d$age_num)
     mean_age <- mean(d$age_num, na.rm = TRUE)
 
     # Normalize the response before fitting -- residuals on the raw scale
@@ -186,24 +184,32 @@ run_lme_stats <- function(data) {
     d$value_bn <- as.numeric(predict(bn))
     message(m, ": bestNormalize picked '", class(bn$chosen_transform)[1], "'")
     bn_models[[m]] <<- bn
+    # Session level (2026-12-17): the sessions are the replicates. Each session's mean of its
+    # cells on the transformed scale is one data point, with fetus as random effect (apex vs base
+    # within fetus, age between the 8 fetuses). Per-cell models with (1|fetus/source) fitted the
+    # fetus and session variance as 0 for most metrics and then tested as if the cells were
+    # independent. A session with few cells counts as much as one with many.
+    d <- d |> dplyr::group_by(source, fetus, age_num, location) |>
+      dplyr::summarise(value_bn = mean(value_bn), n_cells = dplyr::n(), .groups = "drop")
+    mean_age <- mean(d$age_num)
 
-    mod_full   <- lmerTest::lmer(value_bn ~ age_num * location + (1 | source), data = d)
+    mod_full   <- lmerTest::lmer(value_bn ~ age_num * location + (1 | fetus), data = d)
     p_interact <- anova(mod_full)["age_num:location", "Pr(>F)"]
 
     if (p_interact >= 0.05) {
-      mod_main <- lmerTest::lmer(value_bn ~ age_num + location + (1 | source), data = d)
+      mod_main <- lmerTest::lmer(value_bn ~ age_num + location + (1 | fetus), data = d)
       p_age    <- anova(mod_main)["age_num", "Pr(>F)"]
 
       if (p_age >= 0.05) {
-        mod        <- lmerTest::lmer(value_bn ~ location + (1 | source), data = d)
+        mod        <- lmerTest::lmer(value_bn ~ location + (1 | fetus), data = d)
         age_status <- "dropped"
         message(m, ": age_num dropped (interaction p=", round(p_interact, 3),
-                ", main effect p=", round(p_age, 3), ") -> value_bn ~ location + (1|source)")
+                ", main effect p=", round(p_age, 3), ") -> value_bn ~ location + (1|fetus)")
       } else {
         mod        <- mod_main
         age_status <- "main_effect"
         message(m, ": age_num:location dropped (p=", round(p_interact, 3),
-                ") -> value_bn ~ age_num + location + (1|source)")
+                ") -> value_bn ~ age_num + location + (1|fetus)")
       }
     } else {
       mod        <- mod_full
@@ -211,6 +217,10 @@ run_lme_stats <- function(data) {
       message(m, ": age_num:location kept (p=", round(p_interact, 3), ")")
     }
     lme_models[[m]] <<- mod
+    # the model behind the age p (age x area, or age + area), for the age-fit panel
+    age_fit[[m]] <<- list(mod = if (age_status == "interaction") mod_full else mod_main,
+                          inverse = function(y) predict(bn, newdata = y, inverse = TRUE),
+                          forward = function(x) predict(bn, newdata = x))
 
     # location_contrast: apex vs base, at mean age_num if age_num survived
     emm_loc <- if (age_status == "dropped") {
@@ -270,7 +280,9 @@ run_lme_stats <- function(data) {
       )
     }
 
-    dplyr::bind_rows(age_rows, loc_row)
+    dplyr::bind_rows(age_rows, loc_row) |>
+      # for the BH summary across metrics (Ca_stats_summary.R)
+      dplyr::mutate(p_interaction = p_interact, model = age_status)
   })
 }
 
@@ -305,78 +317,28 @@ for (m in names(lme_models)) {
 }
 # If either plot still looks off (funnel shape in resid-vs-fitted, heavy
 # S-curve in Q-Q), the transform alone likely isn't the issue anymore --
-# look at whether (1|source) is enough, or whether variance genuinely differs
+# look at whether (1|fetus) is enough, or whether variance genuinely differs
 # by age_num/location (would need e.g. nlme::lme with a varIdent structure).
 
-# ── shared theme ─────────────────────────────────────────────────────────────
-plot_theme <- theme_minimal(base_size = 12) +
-  theme(strip.placement   = "outside",
-        strip.background  = element_blank(),
-        strip.text        = element_text(face = "bold", angle = 90),
-        legend.position   = "bottom",
-        plot.subtitle     = element_text(size = 8, face = "plain"),
-        plot.title        = element_text(size = 8, face = "bold"),
-        panel.grid        = element_blank(),
-        axis.line.y       = element_line(colour = "grey30", linewidth = 0.4),
-        axis.ticks.y      = element_line(colour = "grey30", linewidth = 0.4),
-        axis.ticks.length.y = unit(3, "pt"))
-
-# ---- Plot 1: per-cell medians vs age  (x = age_num, colour = location) ----
-# age_num is continuous now, so there's no discrete x pair left to hang a
-# stat_pvalue_manual bracket off of. The age-slope / location-contrast stats
-# from stat_p1 are instead rendered as per-facet text, positioned at each
-# metric's own top-left corner (facet scales are free, so this is computed
-# from the data rather than hardcoded).
-
-ann_tbl <- stat_p1 |>
-  dplyr::mutate(label_part = dplyr::case_when(
-    comparison_type == "age_slope" & p.signif == "dropped" ~
-      "age: dropped (ns)",
-    comparison_type == "age_slope" ~
-      sprintf("%s: \u03b2=%.2g, p=%.3g %s", term, estimate, p.value, p.signif),
-    comparison_type == "location_contrast" ~
-      sprintf("apex vs base: p=%.3g %s", p.value, p.signif)
-  )) |>
-  dplyr::group_by(metric) |>
-  dplyr::summarise(label = paste(label_part, collapse = "\n"), .groups = "drop")
-
-ann_pos <- df_cell_means_clean |>
-  dplyr::group_by(metric) |>
-  dplyr::summarise(x = min(age_num, na.rm = TRUE),
-                    y = max(value, na.rm = TRUE), .groups = "drop")
-
-ann_tbl <- dplyr::left_join(ann_tbl, ann_pos, by = "metric")
-
-p1 <- ggplot(df_cell_means_clean,
-             aes(x = age_num, y = value, colour = location, fill = location)) +
-  geom_point(alpha = 0.5, size = 1.6,
-             position = position_jitter(width = 0.15, height = 0)) +
-  geom_smooth(method = "lm", formula = y ~ x, se = TRUE, alpha = 0.15, linewidth = 0.8) +
-  geom_text(data = ann_tbl, aes(x = x, y = y, label = label),
-            inherit.aes = FALSE, hjust = 0, vjust = 1, size = 2.8, lineheight = 0.95) +
-  scale_colour_manual(values = loc_pal, name = "Location") +
-  scale_fill_manual(values  = loc_pal, name = "Location") +
-  facet_wrap(~ metric, scales = "free", nrow = 1,
-             strip.position = "left",
-             labeller = labeller(metric = metric_labels)) +
-  plot_theme +
-  labs(title    = "Per-cell medians vs age",
-       subtitle = "LME (value ~ age_num*location + (1|source), simplified when ns), emmeans/emtrends BH-corrected",
-       x = "Age (weeks)", y = NULL)
-
-# ---- Plot 2: every peak pooled ----
-# Disabled for now -- pseudoreplicated at the peak level; revisit with a
-# (1 | source/Cell) nested model if this panel is needed later.
-
-# Combined view -- just p1 while Plot 2 is disabled
-# p3 <- p1 / p2
-p1
-file_name_comb <- file.path(data_dir, "_PeakAmpl")
-ggsave(paste(file_name_comb,".png"), p1, width = 8, height = 4, dpi = 300)
-ggsave(paste(file_name_comb, ".svg"), p1, width =  8, height = 4)
-# Save if desired
-# ggsave("violins_cell_means.png", p1, width = 9, height = 4, dpi = 300)
-# ggsave("violins_all_peaks.png",  p2, width = 9, height = 4, dpi = 300)
+# ── Figures ──────────────────────────────────────────────────────────────────
+# The shared standard for all pooled panels (fig_style.R). Main: the model's fit against age
+# (fig_age_fit); supplementary (figures/supplementary): superplots, per session a half-violin of
+# its cells and its median as the large marker, x = fetus ordered by age, apex left / base right.
+source("X:/Boaz_CA/Suite2p_Ca_Analysis/fig_style.R")
+fig_init(dataset)
+as_cells <- function(m) {
+  df_cell_means_clean |> dplyr::filter(metric == m) |>
+    dplyr::transmute(session = as.character(source), value = value)
+}
+amp_fig <- list(peak_height = list(m = "PeakHeight", y = "Peak height (ΔF/F)"),
+                prominence  = list(m = "Prominence", y = "Prominence (ΔF/F)"))
+amp_st <- function(m) dplyr::filter(stat_p1, metric == m)
+fig_save_panels(lapply(amp_fig, function(f)
+  fig_age_fit(age_fit[[f$m]], amp_st(f$m), cells = as_cells(f$m), y_lab = f$y, log_y = TRUE,
+              label = fig_stats_label(amp_st(f$m), f$m))), "amplitude")
+fig_save_panels(lapply(amp_fig, function(f)
+  fig_superplot(as_cells(f$m), y_lab = f$y, log_y = TRUE, label = fig_stats_label(amp_st(f$m), f$m))),
+  "amplitude", dir = FIG$suppl_dir)
 
 # save burst_long_clean as .csv
 filename_df_amplitude <- file.path(data_dir,"amplitude_DF.csv")

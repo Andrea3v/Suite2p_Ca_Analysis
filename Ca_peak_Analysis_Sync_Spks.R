@@ -16,7 +16,7 @@ library(RColorBrewer)
 library(lme4)
 library(lmerTest)      # Satterthwaite df on lmer summary/anova + emmeans contrasts
 library(emmeans)       # pairwise contrasts from the mixed model
-library(bestNormalize) # per-metric normalizing transform for PopSyncIndex only
+library(bestNormalize) # per-metric normalizing transform, only for a metric that is not a correlation
 
 # bestNormalize picks each transform by random cross-validation: a fixed seed gives the same
 # transforms, p-values and figures on every run
@@ -59,10 +59,21 @@ collate_calcium_peaks <- function(path, pattern = "_synchrony_metrics\\.csv$") {
 # Dataset -- same switch as DATASET in the notebook's first cell; results are written there too:
 #   "native"  = X:\Boaz_CA\Data_new2: the cellpose-segmented sessions, each at its own pixel size
 #   "matched" = X:\Boaz_CA\Data_matched: every session downsampled to one pixel size by
-#               make_matched_dataset.py, so ages are compared at the same resolution
-dataset  <- "native"
+#               make_matched_dataset.py (same ROIs as native), so ages are compared at the
+#               same resolution
+#   "core"    = X:\Boaz_CA\Data_matched_core: as "matched", with every trace from a fixed
+#               60 um2 core of its ROI (the same number of pixels per ROI in every session)
+dataset  <- "core"   # the dataset used from 2026-11-30 on
 data_dir <- c(native  = r"(X:\Boaz_CA\Data_new2)",
-              matched = r"(X:\Boaz_CA\Data_matched)")[[dataset]]
+              matched = r"(X:\Boaz_CA\Data_matched)",
+              core    = r"(X:\Boaz_CA\Data_matched_core)")[[dataset]]
+# Fetus of a session = week + recording date. Each week is a different fetus, whose apex and
+# base were imaged as two sessions (w18.0_apex_mid_may16_2026 + w18.0_base_may16_2026):
+# 14 sessions from 8 fetuses. Used as a random effect, so age (between fetuses) rests on 8
+# independent units and apex vs base is compared within each fetus.
+fetus_of <- function(session, age_num) {
+  paste0("w", age_num, "_", stringr::str_extract(tolower(session), "[a-z]+[0-9]+_[0-9]{4}$"))
+}
 df_sync <- collate_calcium_peaks(data_dir)
 
 df_sync <- df_sync |>
@@ -91,9 +102,13 @@ glimpse(df_sync)
 # predates that change still carry those rows in their CSV; the filter
 # below drops them.
 # *_local = the same metrics restricted to cells within a fixed radius (POP_RADIUS_UM in the
-# notebook's Spatial Coupling cell), so they don't depend on the field-of-view size
-sync_metric_levels <- c("MedianPearsonR", "PopSyncIndex_GolombRinzel",
-                        "MedianPearsonR_local", "PopSyncIndex_local")
+# notebook's Spatial Coupling cell), so they don't depend on the field-of-view size.
+# MeanPearsonR (since 2026-12-17) replaces the raw Golomb-Rinzel index: for z-scored traces
+# chi2 = 1/N + (N-1)/N * mean r, so the raw index mostly measured the number of cells, and
+# (N chi2 - 1)/(N - 1) = the mean pairwise r. All four use partner pairs only (centroids >= 15 um
+# apart, MIN_PAIR_DIST_UM in the notebook).
+sync_metric_levels <- c("MedianPearsonR", "MeanPearsonR",
+                        "MedianPearsonR_local", "MeanPearsonR_local")
 
 sync_means <- df_sync |>
   dplyr::filter(Metric %in% sync_metric_levels) |>
@@ -103,10 +118,10 @@ sync_means <- df_sync |>
   mutate(metric = factor(metric, levels = sync_metric_levels))
 
 sync_labels <- c(
-  MedianPearsonR            = "Median Pearson R",
-  PopSyncIndex_GolombRinzel = "Pop. sync index (Golomb–Rinzel)",
-  MedianPearsonR_local      = "Median Pearson R (fixed radius)",
-  PopSyncIndex_local        = "Pop. sync index (fixed radius)"
+  MedianPearsonR       = "Median Pearson R",
+  MeanPearsonR         = "Mean Pearson R (population synchrony)",
+  MedianPearsonR_local = "Median Pearson R (fixed radius)",
+  MeanPearsonR_local   = "Mean Pearson R (fixed radius)"
 )
 
 # --- plot experiment averages ---
@@ -118,28 +133,20 @@ my_cols <- brewer.pal(8, "Dark2")[c(1, 4, 5)]
 # per (source, location, metric) -- there's no cell-level data here, so the
 # uneven-cell-count pseudoreplication problem doesn't apply.
 #
-# (1 | source) was tried first (location assumed within-subject, same logic as
-# the other scripts) but lme4 refused to fit it -- "number of levels of each
-# grouping factor must be < number of observations" means every source
-# contributes exactly ONE row for these two metrics, i.e. location does NOT
-# actually vary within source in this data (unlike the cell-level scripts).
-# With zero within-source replication there's no hierarchy left to model, so
-# this fits a plain fixed-effects lm(value_bn ~ age_num * location) instead --
-# a straightforward between-groups design for this dataset as it stands.
+# One row per session, but the sessions are not independent: each fetus (one week) was
+# imaged at apex and base. Random intercept per fetus (fetus_of()):
+#   lmerTest::lmer(value_bn ~ age_num * location + (1 | fetus))  -- 14 sessions, 8 fetuses;
+# age varies between fetuses, location within. (Before the fetus was known this was a plain
+# lm: (1 | session) cannot be fitted with one row per session.) If the fetus variance is
+# estimated at 0 (singular fit) the model is the same as that lm.
 #
 # Model selection per metric: same "drop if ns" logic as the other scripts --
 # start from age_num*location, drop the interaction if ns, then drop age_num's
-# main effect if that's ns too. base R's anova() on an lm gives sequential
-# (Type I) sums of squares, which would make an early term's p-value depend on
-# formula order -- drop1(mod, test = "F") is used instead, which tests each
-# term's marginal contribution (matching what lmerTest::anova()'s Type III
-# Satterthwaite tests do for the mixed-model scripts).
+# main effect if that's ns too (Type III Satterthwaite F-tests, lmerTest::anova()).
 #
-# Transform: MedianPearsonR is a bounded correlation coefficient -> Fisher z
-# (atanh), the standard move for correlations, not a generic bestNormalize
-# transform. PopSyncIndex_GolombRinzel goes through bestNormalize as in the
-# other scripts, but wrapped in tryCatch since its CV-based selection can be
-# unstable with only ~12 points; falls back to raw (untransformed) on error.
+# Transform: all four metrics are correlation coefficients -> Fisher z (atanh), the standard
+# move for correlations, not a generic bestNormalize transform (the bestNormalize branch
+# below is only reached by a metric that is not a correlation).
 #
 # The whole per-metric block stays wrapped in tryCatch (mirroring the original
 # Wilcoxon version's safety net for n=5) so one unfittable metric doesn't
@@ -168,14 +175,16 @@ run_lme_stats <- function(data) {
 
   lme_models     <- list()
   transform_used <- list()
+  age_fit        <- list()
 
   result <- purrr::map_dfr(levels(data$metric), function(m) {
     tryCatch({
       d <- dplyr::filter(data, metric == m)
+      d$fetus <- fetus_of(d$source, d$age_num)
       mean_age <- mean(d$age_num, na.rm = TRUE)
 
       # -- transform --
-      if (m %in% c("MedianPearsonR", "MedianPearsonR_local")) {
+      if (grepl("PearsonR", m)) {
         v <- d$value
         if (any(abs(v) >= 1, na.rm = TRUE)) {
           message(m, ": clipping |r| >= 1 slightly before atanh to avoid Inf")
@@ -199,23 +208,23 @@ run_lme_stats <- function(data) {
       }
       message(m, ": using transform '", transform_used[[m]], "'")
 
-      mod_full   <- lm(value_bn ~ age_num * location, data = d)
-      p_interact <- drop1(mod_full, test = "F")["age_num:location", "Pr(>F)"]
+      mod_full   <- lmerTest::lmer(value_bn ~ age_num * location + (1 | fetus), data = d)
+      p_interact <- anova(mod_full)["age_num:location", "Pr(>F)"]
 
       if (p_interact >= 0.05) {
-        mod_main <- lm(value_bn ~ age_num + location, data = d)
-        p_age    <- drop1(mod_main, test = "F")["age_num", "Pr(>F)"]
+        mod_main <- lmerTest::lmer(value_bn ~ age_num + location + (1 | fetus), data = d)
+        p_age    <- anova(mod_main)["age_num", "Pr(>F)"]
 
         if (p_age >= 0.05) {
-          mod        <- lm(value_bn ~ location, data = d)
+          mod        <- lmerTest::lmer(value_bn ~ location + (1 | fetus), data = d)
           age_status <- "dropped"
           message(m, ": age_num dropped (interaction p=", round(p_interact, 3),
-                  ", main effect p=", round(p_age, 3), ") -> value_bn ~ location")
+                  ", main effect p=", round(p_age, 3), ") -> value_bn ~ location + (1|fetus)")
         } else {
           mod        <- mod_main
           age_status <- "main_effect"
           message(m, ": age_num:location dropped (p=", round(p_interact, 3),
-                  ") -> value_bn ~ age_num + location")
+                  ") -> value_bn ~ age_num + location + (1|fetus)")
         }
       } else {
         mod        <- mod_full
@@ -223,6 +232,16 @@ run_lme_stats <- function(data) {
         message(m, ": age_num:location kept (p=", round(p_interact, 3), ")")
       }
       lme_models[[m]] <<- mod
+      # the model behind the age p (age x area, or age + area), for the age-fit panel
+      age_fit[[m]] <<- list(mod = if (age_status == "interaction") mod_full else mod_main,
+                            inverse = switch(transform_used[[m]],
+                                             "Fisher z (atanh)" = tanh,
+                                             "raw (bestNormalize failed)" = identity,
+                                             function(y) predict(bn, newdata = y, inverse = TRUE)),
+                            forward = switch(transform_used[[m]],
+                                             "Fisher z (atanh)" = function(x) atanh(pmin(pmax(x, -0.999999), 0.999999)),
+                                             "raw (bestNormalize failed)" = identity,
+                                             function(x) predict(bn, newdata = x)))
 
       # location_contrast: apex vs base, at mean age_num if age_num survived
       emm_loc <- if (age_status == "dropped") {
@@ -244,7 +263,7 @@ run_lme_stats <- function(data) {
 
       # age_slope: per-location slopes if the interaction survived, one
       # overall slope if only the main effect survived, else a "dropped" row.
-      # lm has a single residual df (not per-coefficient like Satterthwaite).
+      # Satterthwaite df per coefficient (lmerTest).
       age_rows <- if (age_status == "interaction") {
         trends <- emmeans::emtrends(mod, ~ location, var = "age_num")
         as.data.frame(summary(trends, infer = c(TRUE, TRUE))) |>
@@ -266,7 +285,7 @@ run_lme_stats <- function(data) {
           term            = "age_num",
           estimate        = co["age_num", "Estimate"],
           SE              = co["age_num", "Std. Error"],
-          df              = df.residual(mod),
+          df              = co["age_num", "df"],
           p.value         = co["age_num", "Pr(>|t|)"],
           p.signif        = sig_stars(co["age_num", "Pr(>|t|)"])
         )
@@ -283,7 +302,9 @@ run_lme_stats <- function(data) {
         )
       }
 
-      dplyr::bind_rows(age_rows, loc_row)
+      dplyr::bind_rows(age_rows, loc_row) |>
+        # for the BH summary across metrics (Ca_stats_summary.R)
+        dplyr::mutate(p_interaction = p_interact, model = age_status)
     }, error = function(e) {
       message(m, ": LME stats skipped -- ", conditionMessage(e))
       tibble::tibble()
@@ -292,6 +313,7 @@ run_lme_stats <- function(data) {
 
   attr(result, "lme_models")     <- lme_models
   attr(result, "transform_used") <- transform_used
+  attr(result, "age_fit")        <- age_fit
   result
 }
 
@@ -303,8 +325,7 @@ readr::write_csv(stat_p4, file.path(data_dir, "stat_p4_LME_results.csv"))
 
 # ── Residual diagnostics ─────────────────────────────────────────────────────
 # Residuals-vs-fitted and Normal Q-Q, per metric, on the scale actually used
-# for fitting (Fisher z for MedianPearsonR, bestNormalize-or-raw for
-# PopSyncIndex). With ~5 sources these will be noisy at best -- treat as a
+# for fitting (Fisher z for the PearsonR metrics). With ~5 sources these will be noisy at best -- treat as a
 # sanity check, not a definitive assumption test.
 for (m in names(lme_models_p4)) {
   mod         <- lme_models_p4[[m]]
@@ -323,63 +344,27 @@ for (m in names(lme_models_p4)) {
   par(op)
 }
 
-plot_theme <- theme_minimal(base_size = 12) +
-  theme(strip.placement     = "outside",
-        strip.background    = element_blank(),
-        strip.text          = element_text(face = "bold", angle = 90),
-        legend.position     = "bottom",
-        plot.subtitle       = element_text(size = 8, face = "plain"),
-        plot.title          = element_text(size = 11),
-        panel.grid          = element_blank(),
-        axis.line.y         = element_line(colour = "grey30", linewidth = 0.4),
-        axis.ticks.y        = element_line(colour = "grey30", linewidth = 0.4),
-        axis.ticks.length.y = unit(3, "pt"))
-
-# age_num is continuous, so there's no discrete x pair left for a
-# stat_pvalue_manual bracket -- the age-slope / location-contrast stats from
-# stat_p4 are rendered as per-facet text instead (see FWHM_height.R for the
-# same adaptation).
-ann_tbl <- stat_p4 |>
-  dplyr::mutate(label_part = dplyr::case_when(
-    comparison_type == "age_slope" & p.signif == "dropped" ~
-      "age: dropped (ns)",
-    comparison_type == "age_slope" ~
-      sprintf("%s: \u03b2=%.2g, p=%.3g %s", term, estimate, p.value, p.signif),
-    comparison_type == "location_contrast" ~
-      sprintf("apex vs base: p=%.3g %s", p.value, p.signif)
-  )) |>
-  dplyr::group_by(metric) |>
-  dplyr::summarise(label = paste(label_part, collapse = "\n"), .groups = "drop")
-
-ann_pos <- sync_means |>
-  dplyr::group_by(metric) |>
-  dplyr::summarise(x = min(age_num, na.rm = TRUE),
-                    y = max(value, na.rm = TRUE), .groups = "drop")
-
-ann_tbl <- dplyr::left_join(ann_tbl, ann_pos, by = "metric")
-
-p4 <- ggplot(sync_means, aes(x = age_num, y = value, colour = location, fill = location)) +
-  geom_point(alpha = 0.7, size = 2.5,
-             position = position_jitter(width = 0.15, height = 0)) +
-  geom_smooth(method = "lm", formula = y ~ x, se = TRUE, alpha = 0.15, linewidth = 0.8) +
-  geom_text(data = ann_tbl, aes(x = x, y = y, label = label),
-            inherit.aes = FALSE, hjust = 0, vjust = 1, size = 2.8, lineheight = 0.95) +
-  scale_colour_manual(values = loc_pal, name = "Location") +
-  scale_fill_manual(values  = loc_pal, name = "Location") +
-  facet_wrap(~ metric, scales = "free", nrow = 1,
-             strip.position = "left",
-             labeller = labeller(metric = sync_labels)) +
-  plot_theme +
-  labs(title    = "Synchrony metrics (per-experiment means) vs age",
-       subtitle = paste0("lm (value ~ age_num*location, simplified when ns), emmeans/emtrends BH-corrected | \u26a0 n = ",
-                         dplyr::n_distinct(sync_means$source),
-                         " recordings \u2014 interpret with caution"),
-       x = "Age (weeks)", y = NULL)
-
-p4
-
-# save as png
-# width scales with panel count (4 metrics -- keep ~4in/panel)
-file_name_comb <- file.path(data_dir, "Sync_Metrics")
-ggsave(paste0(file_name_comb, ".png"), p4, width = 16, height = 4, dpi = 300)
-ggsave(paste0(file_name_comb, ".svg"), p4, width = 16, height = 4)
+# ── Figures ──────────────────────────────────────────────────────────────────
+# The shared standard for all pooled panels (fig_style.R). These metrics have one value per
+# session. Main: the model's fit against age (fig_age_fit), the sessions as markers;
+# supplementary (figures/supplementary): the superplot layout without violins, x = fetus
+# ordered by age, apex left / base right, the two sessions of a fetus joined.
+source("X:/Boaz_CA/Suite2p_Ca_Analysis/fig_style.R")
+fig_init(dataset)
+sync_fig_labels <- c(
+  MedianPearsonR       = "Median pairwise r",
+  MeanPearsonR         = "Mean pairwise r",
+  MedianPearsonR_local = "Median pairwise r, local",
+  MeanPearsonR_local   = "Mean pairwise r, local"
+)
+sync_ses <- function(m) sync_means |> dplyr::filter(metric == m) |>
+  dplyr::transmute(session = as.character(source), value = value)
+sync_st  <- function(m) dplyr::filter(stat_p4, metric == m)
+sync_ms  <- setNames(sync_metric_levels, sync_metric_levels)
+fig_save_panels(lapply(sync_ms, function(m)
+  fig_age_fit(attr(stat_p4, "age_fit")[[m]], sync_st(m), sessions = sync_ses(m), y_lab = sync_fig_labels[[m]],
+              label = fig_stats_label(sync_st(m), m), zero_line = grepl("PearsonR", m))), "sync")
+fig_save_panels(lapply(sync_ms, function(m)
+  fig_superplot(sessions = sync_ses(m), y_lab = sync_fig_labels[[m]],
+                label = fig_stats_label(sync_st(m), m), zero_line = grepl("PearsonR", m))),
+  "sync", dir = FIG$suppl_dir)
