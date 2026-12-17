@@ -334,7 +334,7 @@ amp_fig <- list(peak_height = list(m = "PeakHeight", y = "Peak height (ΔF/F)"),
                 prominence  = list(m = "Prominence", y = "Prominence (ΔF/F)"))
 amp_st <- function(m) dplyr::filter(stat_p1, metric == m)
 fig_save_panels(lapply(amp_fig, function(f)
-  fig_age_fit(age_fit[[f$m]], amp_st(f$m), cells = as_cells(f$m), y_lab = f$y, log_y = TRUE,
+  fig_age_fit(age_fit[[f$m]], amp_st(f$m), cells = as_cells(f$m), y_lab = f$y,
               label = fig_stats_label(amp_st(f$m), f$m))), "amplitude")
 fig_save_panels(lapply(amp_fig, function(f)
   fig_superplot(as_cells(f$m), y_lab = f$y, log_y = TRUE, label = fig_stats_label(amp_st(f$m), f$m))),

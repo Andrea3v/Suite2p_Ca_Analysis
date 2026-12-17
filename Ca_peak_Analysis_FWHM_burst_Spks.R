@@ -423,8 +423,7 @@ ev_fig <- list(
 )
 fig_save_panels(lapply(ev_fig, function(f)
   fig_age_fit(f$fit, f$st, cells = f$cells, sessions = if (isTRUE(f$mean)) ses_mean(f$cells),
-              y_lab = f$y, label = fig_stats_label(f$st, f$m),
-              log_y = isTRUE(f$log), percent = isTRUE(f$pct))), "events")
+              y_lab = f$y, label = fig_stats_label(f$st, f$m), percent = isTRUE(f$pct))), "events")
 fig_save_panels(lapply(ev_fig, function(f)
   fig_superplot(f$cells, sessions = if (isTRUE(f$mean)) ses_mean(f$cells),
                 y_lab = f$y, label = fig_stats_label(f$st, f$m),

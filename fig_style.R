@@ -2,7 +2,8 @@
 # (Ca_peak_Analysis_FWHM_burst_Spks.R, Ca_peak_Analysis_FWHM_height.R,
 # Ca_peak_Analysis_Sync_Spks.R, Pooled_Analysis/Ca_peak_Analysis_Pooled.R). fig_style.py is
 # its matplotlib twin for the notebook's pooled cells: keep the constants and the palette
-# of the two files identical. The age-fit panels (FIG$fit_*, fig_age_fit) exist only here:
+# of the two files identical, except the panel size (square here since 2026-12-17; the
+# notebook's panels stay 45 x 32 mm). The age-fit panels (FIG$fit_*, fig_age_fit) exist only here:
 # they draw the R mixed models.
 #
 # Standard (2026-11-30; main / supplementary split 2026-12-17):
@@ -46,8 +47,8 @@ FIG$tick_pt         <- 6      # tick labels
 FIG$annot_pt        <- 6      # stats annotation above the panel
 FIG$line_pt         <- 0.5    # axis lines and ticks
 FIG$tick_len_pt     <- 2
-FIG$panel_w_mm      <- 45     # plotting area of every panel
-FIG$panel_h_mm      <- 32
+FIG$panel_w_mm      <- 40     # plotting area of every panel: square (x axis as long as the y
+FIG$panel_h_mm      <- 40     # axis) since 2026-12-17, before 45 x 32; fig_style.py keeps 45 x 32
 FIG$half_w          <- 0.42   # widest point of a half-violin (fetus spacing = 1)
 FIG$med_dx          <- 0.13   # session median's offset from the fetus' centre line
 FIG$med_pt          <- 4.5    # session median marker diameter
@@ -298,13 +299,14 @@ fig_slope_p <- function(st) {
 # Age-fit panel of one metric. fit: as in fig_age_pred (NULL: markers only); st: the stat_*
 # rows of the metric; cells (session, value; one row per cell) or sessions (session, value) as
 # in fig_superplot. From cells, a session's marker is inverse(mean(forward(value))) -- its mean
-# on the model's scale, back-transformed -- if fit$forward is given, else its median.
+# on the model's scale, back-transformed, from the same cells as the model -- if fit$forward is
+# given, else its median. Linear y axis: the markers are session means in a narrow range (the
+# supplementary superplots keep their log axes for the cells' skewed distributions).
 fig_age_fit <- function(fit, st, cells = NULL, sessions = NULL, y_lab, label = " \n ",
-                        log_y = FALSE, percent = FALSE, zero_line = FALSE) {
+                        percent = FALSE, zero_line = FALSE) {
   S <- FIG$sessions
   if (!is.null(cells)) {
     cells <- dplyr::filter(cells, is.finite(value), session %in% S$session)
-    if (log_y) cells <- dplyr::filter(cells, value > 0)
     if (is.null(sessions)) {
       sessions <- if (!is.null(fit$forward)) {
         cells |> group_by(session) |>
@@ -326,7 +328,6 @@ fig_age_fit <- function(fit, st, cells = NULL, sessions = NULL, y_lab, label = "
     pred <- fig_age_pred(fit) |>
       mutate(col = unname(FIG$fit_col[location]),
              lt  = ifelse(!is.na(slope_p[location]) & slope_p[location] < 0.05, "solid", "22"))
-    if (log_y) pred <- mutate(pred, lo = pmax(lo, min(fit[fit > 0], sessions$value) / 10))
     FIG$fit_preds[[length(FIG$fit_preds) + 1]] <-
       mutate(pred, panel = y_lab, age_slope_p = unname(slope_p[location]), .before = 1) |> select(-col, -lt)
     p <- p +
@@ -344,9 +345,7 @@ fig_age_fit <- function(fit, st, cells = NULL, sessions = NULL, y_lab, label = "
                        limits = rng + c(-0.4, 0.4), expand = c(0, 0)) +
     labs(x = "Age (weeks)", y = y_lab, subtitle = label) +
     fig_theme()
-  if (log_y) {
-    p <- p + scale_y_log10(labels = fig_log_labels)
-  } else if (percent) {
+  if (percent) {
     p <- p + scale_y_continuous(labels = scales::label_percent())
   }
   p
@@ -374,14 +373,14 @@ fig_save <- function(p, name, dir = FIG$out_dir, formats = c("svg", "pdf", "png"
 }
 
 # Saves each panel as its own file (<prefix>_<name>) and all of them side by side as
-# <prefix>_overview.png, in dir (FIG$suppl_dir for the supplementary superplots). Age-fit
+# <prefix>_overview.svg/.png (SVG for assembling figures), in dir (FIG$suppl_dir for the supplementary superplots). Age-fit
 # panels: their fitted lines (fit and 95 % CI per area and age, on the metric's scale) also go
 # to <prefix>_age_fit.csv, for effect sizes in the text.
 fig_save_panels <- function(plots, prefix, ncol = length(plots), dir = FIG$out_dir) {
   FIG$fit_preds <- list()
   for (nm in names(plots)) fig_save(plots[[nm]], paste0(prefix, "_", nm), dir = dir)
   fig_save(patchwork::wrap_plots(plots, ncol = ncol), paste0(prefix, "_overview"), dir = dir,
-           formats = "png")
+           formats = c("svg", "png"))
   if (length(FIG$fit_preds)) {
     readr::write_csv(dplyr::bind_rows(FIG$fit_preds), file.path(dir, paste0(prefix, "_age_fit.csv")))
     FIG$fit_preds <- list()
